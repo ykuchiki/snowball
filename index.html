@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雪玉（試作）</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<style>
+:root{--bg:#0f1622;--panel:#18222f;--ink:#e8eef6;--sub:#93a1b3;--gold:#f2c14e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{max-width:1200px;margin:0 auto;padding:16px;display:flex;gap:16px;flex-wrap:wrap}
+#left{flex:1 1 660px;min-width:300px}
+canvas{width:100%;height:auto;display:block;border-radius:10px;touch-action:none;user-select:none;-webkit-user-select:none}
+aside{flex:0 1 320px;font-size:14px;line-height:1.6}
+aside h2{font-size:15px;margin:12px 0 6px}
+aside ul{margin:0;padding-left:18px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{border-bottom:1px solid #2a3646;padding:3px 4px;text-align:left}
+.muted{color:var(--sub)}
+.modes{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+.modes button{font:inherit;font-size:13px;padding:6px 10px;border-radius:8px;border:1px solid #2f3d50;background:#1d2838;color:var(--ink);cursor:pointer}
+.modes button.on{background:var(--gold);color:#1b2a3c;border-color:var(--gold);font-weight:700}
+.modes button:disabled{opacity:.45;cursor:default}
+</style>
+</head>
+<body>
+<main>
+  <div id="left"><canvas id="cv" width="900" height="560"></canvas></div>
+  <aside>
+    <h2>遊ぶもの</h2>
+    <div class="modes">
+      <button id="mDaily">今日の挑戦</button>
+      <button id="mFree">練習（毎回ちがう順番）</button>
+    </div>
+    <p class="muted" id="modeNote"></p>
+    <div class="modes">
+      <button id="bWatch">今日の自分の最高を再生</button>
+      <button id="bShare">結果をコピー</button>
+    </div>
+    <p class="muted" id="shareOut"></p>
+    <h2>遊び方</h2>
+    <ul>
+      <li>押している間ためて、離すと雪玉を投げる（Space か、画面のどこでも押す）</li>
+      <li>ためた長さで飛ぶ距離が決まる。投げる角度はいつも同じ</li>
+      <li>同じ大きさの雪玉が触れると、合体して大きくなる。合体した雪玉は少し弾み、触れた雪玉とまた合体することがある</li>
+      <li>投げた雪玉が、落ちる前に同じ大きさの雪玉へ直接当たると「直撃」。合体した雪玉が投げた勢いのまま転がり、その1投の点が2倍になる</li>
+      <li>続けて直撃すると「連続直撃」。続くほど点の倍率が上がる（2倍、2.5倍、3倍…）</li>
+      <li>雪玉は段ごとに色と顔が違う。上の真ん中に、小さい順の並びが出ている。白い玉どうしが合体すると、雪だるまになって消え、大きく点が入る</li>
+      <li>投げる雪玉と同じ段の雪玉は、目を丸くしてそちらを見る。あふれそうになると、みんな汗をかく</li>
+      <li>雪玉が赤い線より上で止まるか、地面の外へ3回こぼすと終わり。R ですぐやり直す</li>
+      <li>あふれるまで続けて、点を競う</li>
+      <li>30秒たつと、空から小さな雪玉が降ってくる。2分を過ぎると吹雪になり、どんどん増える。降ってくる場所は少し前に印で分かる。降ってきた雪玉とも合体できる</li>
+      <li>終わった画面は、どこを押してもすぐやり直せる</li>
+      <li>次に来る雪玉の順番は、今日の挑戦では1日同じで、練習では毎回ばらばら。右上に1つ先だけ見える。物理の動きに乱数は使っていない</li>
+    </ul>
+    <h2>記録</h2>
+    <p class="muted" id="best"></p>
+    <table id="log"><thead><tr><th>回</th><th>点</th><th>最大の連鎖</th><th>直撃</th><th>雪だるま</th></tr></thead><tbody></tbody></table>
+  </aside>
+</main>
+<script>
+// ===== 調整する値（ここだけ変えて試す） =====
+const CFG = {
+  RADII: [14, 19, 25, 32, 40, 50, 62, 76], // 大きさの段ごとの半径
+  THROW_TIERS: 4,          // 投げる雪玉は小さいほうから何段目まで
+  ANGLE_DEG: 45,           // 投げる角度
+  V_MIN: 6.5, V_MAX: 14.5, // 投げる速さ（ためなし・ため切り）。単位は 1 コマあたりのピクセル
+  CHARGE_FRAMES: 60,       // ため切るまでのコマ数（60 コマで 1 秒）
+  COOLDOWN_FRAMES: 24,     // 投げてから次を投げられるまで
+  LINE_Y: 210,             // この線より上で止まると終わり
+  OVER_FRAMES: 90,         // 線より上で何コマ止まっていたら終わりか
+  FIELD_X0: 360,           // 地面の左端（狭めるほど難しい）
+  SLOPE: 0,                // 地面の右下がりの量（ピクセル）。0 で平ら。坂があると、雪玉が勝手に壁際へ集まって合体し、狙わなくても済んでしまう
+  LIP_H: 110,              // 斜面の左のふちの高さ
+  MISSES_MAX: 3,           // 斜面の外へこぼした数がこれに達したら終わり
+  GOAL_SNOWMEN: 0,         // 雪だるまをこの数つくったらクリア。0 ならクリアは無く、あふれるまで続く
+  MERGE_POP: 2.5,          // 合体したとき、上に弾む強さ
+  DIRECT_CARRY: 0.9,       // 直撃：投げた勢いのうち、合体した雪玉に引き継ぐ割合
+  DIRECT_MIN_VX: 7,        // 直撃：合体した雪玉が右（坂の下）へ転がる最低の速さ
+  DIRECT_MULT: 2,          // 直撃した1投で起きた合体は、点がこの倍
+  DIRECT_STOP_BASE: 8, DIRECT_STOP_PER_TIER: 1.5, // 直撃で止めるコマ数 = 基本 + 合体後の段の番号（0 から）× 係数。起点は当たった時
+  SQUASH_X: 1.4,           // 直撃：合体した雪玉の 1 コマ目の横の倍率（縦は 1/倍率にして面積を保つ）
+  SQUASH_FRAMES: 6,        // 直撃：つぶした形から元に戻るまでのコマ数（止めが終わってから数える）
+  ZOOM: 1.06, ZOOM_FRAMES: 12, // 直撃：当たった所へ寄る倍率と、戻るまでのコマ数（止めが終わってから数える）
+  DIM_FRAMES: 2,           // 直撃：背景を暗くするコマ数（当たった時から）
+  STREAK_BONUS: 0.5,       // 続けて直撃したとき、1 投ごとに点の倍率へ足す量
+  HITSTOP_BASE: 2, HITSTOP_PER_TIER: 1.2, // 合体したとき止めるコマ数 = 基本 + 段 × 係数
+  SNOWMAN_STOP: 14,
+  FRICTION: 0.08, RESTITUTION: 0.12,
+  SNOW_START: 30,          // 空から雪玉が降り始める時（秒。投げ始めから数える）
+  SNOW_HEAVY: 120,         // 吹雪になる時（秒）
+  SNOW_EVERY_START: 6,     // 降り始めの、降る間隔（秒）。吹雪になる時までに SNOW_EVERY_HEAVY へ縮む
+  SNOW_EVERY_HEAVY: 2,     // 吹雪になった時の、降る間隔（秒）
+  SNOW_EVERY_MIN: 0.6,     // 吹雪の後、降る間隔はここまで縮む（秒）
+  SNOW_SPEEDUP: 0.025,     // 吹雪の後、1 秒ごとに降る間隔を縮める量（秒）
+  SNOW_WARN: 50,           // 降る場所に印を出してから、雪玉が現れるまでのコマ数
+  SNOW_BIG: 0.3,           // 降る雪玉が 2 段目になる割合（残りは 1 段目）
+  CHAIN_WINDOW: 180,       // 投げてからこのコマ数の間に起きた合体だけを、その 1 投の連鎖に数える。後は、降ってきた雪玉が勝手に合体しても連鎖は増えない
+  RETRY_GUARD: 30,         // 終わってから、押してやり直せるようになるまでのコマ数（押しっぱなしで、すぐやり直してしまうのを防ぐ）
+  SEED: null,              // 次に来る雪玉の順番を決める種。null なら毎回ばらばら。数を入れると、毎回その数で決まった順になる
+};
+
+const {Engine, Bodies, Composite, Body, Events} = Matter;
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 900, H = 560;
+const HAND = {x: 118, y: 392};
+const FIELD = {x0: CFG.FIELD_X0, y0: 470, x1: 880, y1: 470 + CFG.SLOPE};
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('snow.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('snow.' + k, JSON.stringify(v)); } catch (e) {} },
+};
+const fx = (a, b) => a + Math.random() * (b - a); // 見た目（粒）にだけ使う
+
+// ===== 音 =====
+let AC;
+function ac() { try { AC = AC || new AudioContext(); if (AC.state === 'suspended') AC.resume(); } catch (e) {} return AC; }
+function tone(f, d, type = 'sine', v = 0.2, t0 = 0) {
+  const a = ac(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + t0;
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t + d + 0.02);
+}
+function noise(d, v = 0.3, freq = 3000, q = 1, t0 = 0) {
+  const a = ac(); if (!a) return;
+  const len = Math.floor(a.sampleRate * d), buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain(), t = a.currentTime + t0;
+  s.buffer = buf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  s.connect(f).connect(g).connect(a.destination); s.start(t);
+}
+const sfx = {
+  throw() { noise(0.12, 0.15, 1200, 0.6); },
+  land(t) { noise(0.06, 0.08 + t * 0.03, 600 - t * 50, 0.8); },
+  merge(t, chain) { const k = Math.pow(2, (chain - 1) / 12); // 連鎖のたびに半音上げる
+    noise(0.08, 0.25, 900, 0.7); tone(330 * k * (1 + t * 0.05), 0.16, 'triangle', 0.16); tone(660 * k, 0.1, 'sine', 0.08, 0.02); },
+  direct(chain) {
+    const k = Math.pow(2, (chain - 1) / 12);
+    noise(0.03, 0.5, 5200, 0.8);                 // 出だしの強い「パン」
+    tone(1568 * k, 0.08, 'square', 0.07);
+    tone(1047 * k, 0.15, 'triangle', 0.16);
+    tone(110, 0.15, 'sine', 0.35);               // 低い「ドン」。主な音は 0.15 秒で終わり、止めの間に収まる
+  },
+  snowman() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.35, 'triangle', 0.14, i * 0.07)); noise(0.5, 0.3, 2000, 0.5); },
+  over() { [392, 330, 262].forEach((f, i) => tone(f, 0.3, 'triangle', 0.12, i * 0.12)); },
+  blizzard() { noise(1.2, 0.25, 700, 0.4); tone(196, 0.5, 'triangle', 0.12); tone(185, 0.6, 'triangle', 0.1, 0.25); },
+};
+
+// ===== 状態 =====
+let S;
+const best = {score: store.get('best', 0), plays: store.get('plays', 0)};
+// ===== 今日の挑戦 =====
+// 日本時間の日付から種を作る。同じ日なら、だれが遊んでも次の雪玉の順番と降る雪玉が同じになる
+function todayKey() { return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10); }
+function seedOf(key) { let h = 2166136261; for (const c of 'snowball:' + key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+let MODE = store.get('mode', 'daily'); // 'daily' か 'free'
+function dailyRec(day) { return store.get('daily.' + day, null); } // {score, maxChain, directs, snowmen, sec, log}
+function modeBest() { if (S && S.replay) return S.replayOf; if (MODE === 'daily') { const r = dailyRec(todayKey()); return r ? r.score : 0; } return best.score; }
+function lcg(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; }
+function newGame(replay = null) {
+  const engine = Engine.create();
+  engine.gravity.y = 1;
+  const world = engine.world;
+  const ang = Math.atan2(FIELD.y1 - FIELD.y0, FIELD.x1 - FIELD.x0), len = Math.hypot(FIELD.x1 - FIELD.x0, FIELD.y1 - FIELD.y0);
+  const th = 40, cx = (FIELD.x0 + FIELD.x1) / 2 - Math.sin(ang) * th / 2, cy = (FIELD.y0 + FIELD.y1) / 2 + Math.cos(ang) * th / 2;
+  Composite.add(world, [
+    Bodies.rectangle(cx, cy, len + 20, th, {isStatic: true, angle: ang, friction: 0.6, label: 'floor'}),
+    Bodies.rectangle(FIELD.x1 + 15, 300, 30, 520, {isStatic: true, label: 'wall'}),
+    Bodies.rectangle(FIELD.x0 - 6, FIELD.y0 + 10 - CFG.LIP_H / 2, 14, CFG.LIP_H, {isStatic: true, label: 'lip'}),
+  ]);
+  const day = todayKey();
+  const seed = replay ? replay.seed : MODE === 'daily' ? seedOf(day) : CFG.SEED ?? Math.floor(Math.random() * 4294967296); // 順番だけに使う。物理には使わない
+  const rnd = lcg(seed), skyRnd = lcg(seed ^ 0x9e3779b9); // 降る雪玉の場所と大きさは、別の列から決める
+  S = {
+    engine, world, rnd, skyRnd, skyTimer: 0, warns: [], flakes: [], overT: 0, lastThrow: -9999, frame: 0, score: 0, chain: 0, maxChain: 0, snowmen: 0,
+    next: [pickTier(rnd), pickTier(rnd)], charging: false, charge: 0, cooldown: 0,
+    seed, day, mode: replay ? replay.mode : MODE, log: [], replay: replay ? replay.log : null, replayOf: replay ? replay.score : 0, ri: 0,
+    over: false, overCount: 0, misses: 0, directs: 0, throwDirect: false, streak: 0, zoom: null, dim: 0, stop: 0, parts: [], texts: [], rings: [], shake: 0, mergeQueue: [], throwAnim: 0,
+  };
+  Events.on(engine, 'collisionStart', ev => {
+    for (const p of ev.pairs) {
+      const a = p.bodyA, b = p.bodyB;
+      if (a.label === 'snow' && b.label === 'snow' && a.tier === b.tier && !a.merged && !b.merged) {
+        a.merged = b.merged = true;
+        const thrown = a.airborne ? a : b.airborne ? b : null; // 何にも触れる前に当たった＝直撃
+        S.mergeQueue.push([a, b, thrown]);
+        a.airborne = b.airborne = false;
+      } else {
+        if (a.airborne) a.airborne = false;
+        if (b.airborne) b.airborne = false;
+        const s = a.label === 'snow' ? a : b.label === 'snow' ? b : null;
+        if (s && !s.landed) { s.landed = true; sfx.land(s.tier); }
+      }
+    }
+  });
+}
+// 次の雪玉は乱数ではなく、決まった種から作る決まった順番
+function pickTier(rnd) { const r = rnd(); return r < 0.4 ? 0 : r < 0.7 ? 1 : r < 0.9 ? 2 : 3; }
+function makeSnow(x, y, tier) {
+  const b = Bodies.circle(x, y, CFG.RADII[tier], {restitution: CFG.RESTITUTION, friction: CFG.FRICTION, frictionStatic: 0.4, frictionAir: 0.0006, density: 0.0012, label: 'snow'});
+  b.tier = tier; b.born = S.frame;
+  Composite.add(S.world, b);
+  return b;
+}
+
+// ===== 操作 =====
+function press() { ac(); if (S.replay) { newGame(); return; } if (S.over) { if (S.overT >= CFG.RETRY_GUARD) { finishLog(); newGame(); } return; } if (S.cooldown > 0 && !S.charging) return; S.charging = true; S.charge = 0; }
+function release() {
+  if (!S.charging || S.over) return;
+  S.charging = false;
+  if (!S.replay) S.log.push([S.frame, S.charge]); // 投げた時のコマと、ためた長さ。これだけで同じ回を再現できる
+  const k = Math.min(1, S.charge / CFG.CHARGE_FRAMES);
+  const v = CFG.V_MIN + (CFG.V_MAX - CFG.V_MIN) * k, a = CFG.ANGLE_DEG * Math.PI / 180;
+  const tier = S.next.shift(); S.next.push(pickTier(S.rnd));
+  const b = makeSnow(HAND.x, HAND.y - CFG.RADII[tier], tier);
+  Body.setVelocity(b, {x: v * Math.cos(a), y: -v * Math.sin(a)});
+  b.airborne = true;
+  if (!S.throwDirect) S.streak = 0; // 前の 1 投が直撃でなければ、続けての数を 0 に戻す
+  S.cooldown = CFG.COOLDOWN_FRAMES; S.throwAnim = 12; S.chain = 0; S.throwDirect = false; S.lastThrow = S.frame;
+  sfx.throw();
+}
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); press(); });
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) press(); }
+  if (e.code === 'KeyR' && !e.repeat) { ac(); if (!S.replay) finishLog(); newGame(); }
+});
+addEventListener('keyup', e => { if (e.code === 'Space') { e.preventDefault(); release(); } });
+
+// ===== 1 コマ進める（いつも 1/60 秒） =====
+function step() {
+  S.frame++;
+  if (S.charging) S.charge = Math.min(CFG.CHARGE_FRAMES, S.charge + 1);
+  if (S.cooldown > 0) S.cooldown--;
+  if (S.throwAnim > 0) S.throwAnim--;
+  Engine.update(S.engine, 1000 / 60);
+  sky();
+  for (const b of Composite.allBodies(S.world)) { if (b.power > 0) b.power--; if (b.squash > 0) b.squash--; }
+  if (S.zoom && --S.zoom.f <= 0) S.zoom = null;
+  // 合体
+  for (const [a, b, thrown] of S.mergeQueue) {
+    if (!Composite.get(S.world, a.id, 'body') || !Composite.get(S.world, b.id, 'body')) continue;
+    const t = a.tier, x = (a.position.x + b.position.x) / 2, y = (a.position.y + b.position.y) / 2;
+    Composite.remove(S.world, a); Composite.remove(S.world, b);
+    const passive = !thrown && S.frame - S.lastThrow > CFG.CHAIN_WINDOW; // 投げてから時間がたった合体は、連鎖に数えない
+    if (!passive) S.chain++; // 1 回投げてから起きた合体の数。投げるたびに 0 に戻す
+    const chain = passive ? 1 : S.chain;
+    if (thrown) {
+      S.directs++;
+      if (!S.throwDirect) { S.throwDirect = true; S.streak++; }
+    }
+    S.maxChain = Math.max(S.maxChain, S.chain);
+    if (t + 1 >= CFG.RADII.length - 1) {
+      // 雪だるま：いちばん大きい段になったら、雪だるまになって消える
+      S.snowmen++; S.score += 500 * chain;
+      puff(x, y, 80, 70); S.stop = CFG.SNOWMAN_STOP; S.shake = 12;
+      S.texts.push({t: '雪だるま！', x, y: y - 40, age: 0, size: 44, col: '#ffe08a'});
+      S.snowmanAt = {x, y, age: 0};
+      sfx.snowman();
+      if (CFG.GOAL_SNOWMEN > 0 && S.snowmen >= CFG.GOAL_SNOWMEN && !S.over) { S.over = true; S.clear = true; finishLog(true); }
+    } else {
+      const n = makeSnow(x, y, t + 1);
+      if (thrown) {
+        // 直撃：投げた勢いを持ったまま、坂の下へ転がる
+        const tv = thrown.velocity;
+        Body.setVelocity(n, {x: Math.max(Math.abs(tv.x) * CFG.DIRECT_CARRY, CFG.DIRECT_MIN_VX), y: -CFG.MERGE_POP});
+        n.power = 90;
+      } else {
+        Body.setVelocity(n, {x: (a.velocity.x + b.velocity.x) / 2, y: (a.velocity.y + b.velocity.y) / 2 - CFG.MERGE_POP});
+      }
+      n.landed = true; n.flash = 8;
+      const mult = S.throwDirect && !passive ? CFG.DIRECT_MULT + CFG.STREAK_BONUS * (S.streak - 1) : 1;
+      const pts = passive ? 0 : Math.round((t + 1) * (t + 2) / 2 * chain * mult); // 勝手に起きた合体は点にしない
+      S.score += pts;
+      puff(x, y, 10 + t * 5, CFG.RADII[t + 1]);
+      S.stop = Math.round(CFG.HITSTOP_BASE + (t + 1) * CFG.HITSTOP_PER_TIER);
+      S.shake = Math.max(S.shake, 1 + t * 0.8);
+      if (thrown) {
+        S.stop = Math.max(S.stop, Math.round(CFG.DIRECT_STOP_BASE + (t + 1) * CFG.DIRECT_STOP_PER_TIER));
+        S.shake = Math.max(S.shake, 6);
+        n.squash = CFG.SQUASH_FRAMES;
+        S.zoom = {x, y, f: CFG.ZOOM_FRAMES};
+        S.dim = CFG.DIM_FRAMES;
+        puff(x, y, 30, CFG.RADII[t + 1] * 1.3); S.rings.push({x, y, r: CFG.RADII[t + 1], age: 0});
+        S.texts.push({t: '直撃！', x, y: y - CFG.RADII[t + 1] - 34, age: 0, size: 34, col: '#ffe08a'});
+        if (S.streak >= 2 && S.chain === 1) S.texts.push({t: `連続直撃 ${S.streak}`, x, y: y - CFG.RADII[t + 1] - 72, age: 0, size: 26 + Math.min(S.streak, 6) * 3, col: '#ff9d5c'});
+        sfx.direct(chain);
+      }
+      if (chain >= 2) S.texts.push({t: `${chain}連鎖`, x, y: y - CFG.RADII[t + 1] - 10, age: 0, size: 22 + Math.min(chain, 8) * 4, col: '#ffffff'});
+      sfx.merge(t, chain);
+    }
+  }
+  S.mergeQueue = [];
+  // 外に落ちた雪玉を消す
+  for (const b of Composite.allBodies(S.world)) {
+    if (b.label !== 'snow') continue;
+    if (b.position.x < FIELD.x0 - 10 && b.position.y > FIELD.y0 + 20) {
+      Composite.remove(S.world, b); S.misses++;
+      S.texts.push({t: 'こぼれた', x: FIELD.x0 - 60, y: FIELD.y0 - 40, age: 0, size: 24, col: '#ff9a8a'});
+      sfx.land(0);
+      if (S.misses >= CFG.MISSES_MAX && !S.over) { S.over = true; sfx.over(); finishLog(true); }
+    } else if (b.position.y > H + 100) Composite.remove(S.world, b);
+  }
+  // 終わりの判定：線より上で止まっている
+  let above = false;
+  for (const b of Composite.allBodies(S.world)) {
+    if (b.label !== 'snow' || S.frame - b.born < 60 || b.position.x < FIELD.x0) continue;
+    if (b.position.y - CFG.RADII[b.tier] < CFG.LINE_Y && b.speed < 0.6) above = true;
+  }
+  S.overCount = above ? S.overCount + 1 : 0;
+  if (S.overCount >= CFG.OVER_FRAMES && !S.over) { S.over = true; sfx.over(); finishLog(true); }
+}
+// ===== 空から降る雪玉 =====
+function skyEvery(sec) { // 降る間隔（秒）。0 なら降らない
+  if (sec < CFG.SNOW_START) return 0;
+  if (sec < CFG.SNOW_HEAVY) return CFG.SNOW_EVERY_START + (CFG.SNOW_EVERY_HEAVY - CFG.SNOW_EVERY_START) * (sec - CFG.SNOW_START) / (CFG.SNOW_HEAVY - CFG.SNOW_START);
+  return Math.max(CFG.SNOW_EVERY_MIN, CFG.SNOW_EVERY_HEAVY - (sec - CFG.SNOW_HEAVY) * CFG.SNOW_SPEEDUP);
+}
+function sky() {
+  const sec = S.frame / 60;
+  if (S.frame === CFG.SNOW_START * 60) S.texts.push({t: '雪が降ってきた', x: 620, y: 150, age: -20, size: 30, col: '#dfe9f5'});
+  if (S.frame === CFG.SNOW_HEAVY * 60) { S.texts.push({t: '吹雪！', x: 620, y: 150, age: -20, size: 48, col: '#ff9d5c'}); sfx.blizzard(); }
+  const every = skyEvery(sec);
+  if (every > 0 && ++S.skyTimer >= every * 60) {
+    S.skyTimer = 0;
+    const tier = S.skyRnd() < CFG.SNOW_BIG ? 1 : 0, r = CFG.RADII[tier];
+    const x = FIELD.x0 + r + 4 + S.skyRnd() * (FIELD.x1 - FIELD.x0 - 2 * r - 8);
+    S.warns.push({x, tier, f: CFG.SNOW_WARN});
+  }
+  for (const w of S.warns) if (--w.f <= 0) { const b = makeSnow(w.x, -CFG.RADII[w.tier], w.tier); b.fromSky = true; Body.setVelocity(b, {x: 0, y: 3}); }
+  S.warns = S.warns.filter(w => w.f > 0);
+}
+function puff(x, y, n, r) {
+  for (let i = 0; i < n; i++) { const a = fx(0, Math.PI * 2), sp = fx(1, 5) * (0.6 + r / 60); S.parts.push({x: x + Math.cos(a) * r * 0.6, y: y + Math.sin(a) * r * 0.6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1, life: fx(25, 45), age: 0, r: fx(2, 5)}); }
+}
+function finishLog(fromOver) {
+  if (!S || S.logged || S.replay || (!fromOver && S.score === 0)) return;
+  S.logged = true; S.prevBest = modeBest();
+  best.plays++; store.set('plays', best.plays);
+  if (S.mode === 'daily') {
+    const rec = dailyRec(S.day);
+    if (!rec || S.score > rec.score) { store.set('daily.' + S.day, {score: S.score, maxChain: S.maxChain, directs: S.directs, snowmen: S.snowmen, sec: Math.floor(S.frame / 60), log: S.log, seed: S.seed}); S.isBest = true; }
+  } else if (S.score > best.score) { best.score = S.score; store.set('best', S.score); S.isBest = true; }
+  refreshPanel();
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${best.plays}</td><td>${S.score}${S.isBest ? '（最高）' : ''}</td><td>${S.maxChain}</td><td>${S.directs}</td><td>${S.snowmen}</td>`;
+  document.querySelector('#log tbody').prepend(tr);
+  refreshPanel();
+}
+// ===== 横の欄（遊ぶもの・再生・結果のコピー） =====
+function refreshPanel() {
+  const day = todayKey(), rec = dailyRec(day);
+  document.getElementById('mDaily').classList.toggle('on', MODE === 'daily');
+  document.getElementById('mFree').classList.toggle('on', MODE === 'free');
+  document.getElementById('modeNote').textContent = MODE === 'daily'
+    ? `${day.slice(5).replace('-', '月')}日の挑戦。今日はだれが遊んでも、来る雪玉の順番と降る雪玉が同じ。何回でもやり直せて、いちばん良い点が今日の記録になる。日本時間の0時に変わる`
+    : '毎回ちがう順番で遊ぶ。記録は今日の挑戦とは別に残る';
+  document.getElementById('bWatch').disabled = !rec;
+  document.getElementById('bShare').disabled = !rec;
+  document.getElementById('best').textContent = `遊んだ回数 ${best.plays}　今日の最高 ${rec ? rec.score : '—'}　練習の最高 ${best.score}`;
+}
+function setMode(m) { if (S && !S.replay) finishLog(); MODE = m; store.set('mode', m); newGame(); refreshPanel(); }
+document.getElementById('mDaily').onclick = () => setMode('daily');
+document.getElementById('mFree').onclick = () => setMode('free');
+document.getElementById('bWatch').onclick = () => {
+  const rec = dailyRec(todayKey()); if (!rec) return;
+  if (S && !S.replay) finishLog();
+  newGame({seed: rec.seed, log: rec.log, mode: 'daily', score: rec.score});
+};
+document.getElementById('bShare').onclick = async () => {
+  const day = todayKey(), rec = dailyRec(day); if (!rec) return;
+  const text = `雪玉 ${day.slice(5).replace('-', '/')}の挑戦　${rec.score}点（最大${rec.maxChain}連鎖・直撃${rec.directs}・雪だるま${rec.snowmen}・${Math.floor(rec.sec / 60)}分${rec.sec % 60}秒）`;
+  const out = document.getElementById('shareOut');
+  try { await navigator.clipboard.writeText(text); out.textContent = 'コピーした：' + text; } catch (e) { out.textContent = text; }
+};
+
+// ===== 描画 =====
+// 段ごとの色。隣の段どうしは色相を大きく離し、くっつく相手（同じ色）がひと目で分かるようにする。
+// いちばん上の段（雪だるまの手前）だけ真っ白にして、「次は雪だるま」と分かるようにする
+const TIER_COL = ['#a9d8ff', '#ffbfd0', '#b6ecb0', '#ffe08a', '#cdb8ff', '#ffb38a', '#ffffff'];
+const INK = '#1b2a3c';
+let VT = 0; // 見た目だけの時計（まばたき）。物理には使わない
+
+// 表情は、ゲームの情報を伝えるときだけ変える。優先の高い順に並べる
+function moodOf(b, flying) {
+  if (S.over) return 'dizzy';                               // 終わった
+  if (b.squash > 0) return 'shock';                         // 直撃で生まれた 1 コマ目から
+  if (b.flash > 0) return 'joy';                            // 合体で生まれた
+  if (b.airborne) return 'aim';                             // 投げた雪玉
+  if (b.fromSky && !b.landed) return 'fall';                // 空から落ちてくる途中
+  if (S.overCount > 0) return 'worry';                      // あふれそう
+  const partner = flying ? flying.tier : S.charging ? S.next[0] : -1;
+  if (partner === b.tier) return 'look';                    // 飛んでくる（手に持った）雪玉と同じ段＝くっつける相手
+  if ((VT + b.id * 53) % 240 < 7) return 'blink';
+  return 'normal';
+}
+function drawSnow(b, flying) {
+  const r = CFG.RADII[b.tier], {x, y} = b.position;
+  if (b.power > 0 && b.speed > 2) { ctx.save(); ctx.globalAlpha = Math.min(0.5, b.power / 90); ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = r * 0.8; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - b.velocity.x * 4, y - b.velocity.y * 4); ctx.stroke(); ctx.restore(); }
+  const mood = moodOf(b, flying);
+  // 目の向き：飛んでいる雪玉、ためている間は投げる人の手、ほかは少し前
+  let tx = 0, ty = 0.3;
+  if (flying && flying !== b) { tx = flying.position.x - x; ty = flying.position.y - y; }
+  else if (S.charging && !b.airborne) { tx = HAND.x - x; ty = HAND.y - y; }
+  else if (b.airborne || mood === 'fall') { tx = b.velocity.x; ty = b.velocity.y; }
+  const m = Math.hypot(tx, ty) || 1;
+  const sq = b.squash > 0 ? 1 + (CFG.SQUASH_X - 1) * (b.squash / CFG.SQUASH_FRAMES) : 1;
+  drawBall(x, y, b.tier, {ang: b.angle, mood, lx: tx / m, ly: ty / m, sq, flash: b.flash > 0});
+  if (b.flash > 0) b.flash--;
+}
+// 雪玉を 1 つ描く。手の雪玉・「その次」・段の並びの表示もこれで描き、見た目をそろえる
+function drawBall(x, y, tier, o = {}) {
+  const r = CFG.RADII[tier], k = o.k || 1, ang = o.ang || 0;
+  ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
+  if (o.sq && o.sq !== 1) ctx.scale(o.sq, 1 / o.sq);
+  ctx.rotate(ang);
+  const g = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, TIER_COL[tier]); g.addColorStop(1, tier === 6 ? '#d4e3f3' : TIER_COL[tier]);
+  ctx.fillStyle = o.flash ? '#ffffff' : g;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = (o.flash ? 4 : 2) / k; ctx.strokeStyle = INK; ctx.stroke();
+  // 目の向きは画面の向きで決め、回っている顔の中へ直す
+  const c = Math.cos(-ang), s = Math.sin(-ang), lx = (o.lx || 0) * c - (o.ly || 0) * s, ly = (o.lx || 0) * s + (o.ly || 0) * c;
+  drawFace(r, tier, o.mood || 'normal', lx, ly, k);
+  ctx.restore();
+}
+// 段が上がるほど、顔の部品が 1 つずつ増える（眉、ほお、目の光、歯）。最上段は目が輝く
+function drawFace(r, tier, mood, lx, ly, k) {
+  const ex = r * 0.34, ey = -r * 0.08, e = Math.max(1.8, r * 0.1), my = r * 0.3, mw = r * (0.16 + tier * 0.02);
+  const lw = Math.max(1.4, r * 0.06) / Math.min(1, k * 1.2);
+  ctx.strokeStyle = INK; ctx.fillStyle = INK; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const px = lx * e * 0.6, py = ly * e * 0.6;
+  const dot = (x, y, rr) => { ctx.beginPath(); ctx.arc(x, y, rr, 0, 7); ctx.fill(); };
+  const line = (pts) => { ctx.beginPath(); ctx.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]); ctx.stroke(); };
+  // ほお（3 段目から）
+  if (tier >= 2 && mood !== 'dizzy') { ctx.fillStyle = 'rgba(255,110,140,.45)'; for (const sx of [-1, 1]) { ctx.beginPath(); ctx.ellipse(sx * r * 0.55, r * 0.15, r * 0.13, r * 0.08, 0, 0, 7); ctx.fill(); } ctx.fillStyle = INK; }
+  // 目
+  if (mood === 'blink') { for (const sx of [-1, 1]) line([sx * ex - e, ey, sx * ex + e, ey]); }
+  else if (mood === 'joy') { for (const sx of [-1, 1]) { ctx.beginPath(); ctx.arc(sx * ex, ey + e * 0.6, e * 1.1, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); } }
+  else if (mood === 'dizzy') { for (const sx of [-1, 1]) { line([sx * ex - e, ey - e, sx * ex + e, ey + e]); line([sx * ex - e, ey + e, sx * ex + e, ey - e]); } }
+  else if (mood === 'fall') { for (const sx of [-1, 1]) line([sx * ex - sx * e, ey - e, sx * ex + sx * e * 0.4, ey, sx * ex - sx * e, ey + e]); }
+  else if (mood === 'shock' || mood === 'look') {
+    const big = mood === 'shock' ? 1.9 : 1.5;
+    for (const sx of [-1, 1]) { ctx.fillStyle = '#ffffff'; dot(sx * ex, ey, e * big); ctx.stroke(); ctx.fillStyle = INK; dot(sx * ex + px * 1.2, ey + py * 1.2, e * (mood === 'shock' ? 0.6 : 0.85)); }
+  } else {
+    for (const sx of [-1, 1]) dot(sx * ex + px, ey + py, e);
+    if (tier >= 3) { ctx.fillStyle = '#ffffff'; for (const sx of [-1, 1]) dot(sx * ex + px - e * 0.35, ey + py - e * 0.35, e * 0.38); ctx.fillStyle = INK; }
+    if (tier === 6) { ctx.fillStyle = '#ffe08a'; for (const sx of [-1, 1]) dot(sx * ex + px + e * 0.3, ey + py + e * 0.3, e * 0.25); ctx.fillStyle = INK; }
+  }
+  // 眉（5 段目から。気持ちが強いときは段によらず出す）
+  const brow = (inner, outer) => { for (const sx of [-1, 1]) line([sx * ex - sx * e * 1.2, ey - e * 1.9 + outer, sx * ex + sx * e * 1.2 * 0, ey - e * 1.9 + inner, sx * ex + sx * e * 1.1, ey - e * 1.9 + outer]); };
+  if (mood === 'aim') { for (const sx of [-1, 1]) line([sx * ex - sx * e * 1.3, ey - e * 1.3, sx * ex + sx * e * 1.1, ey - e * 2.2]); } // 内側を下げる：狙っている顔
+  else if (mood === 'worry') { for (const sx of [-1, 1]) line([sx * ex - sx * e * 1.2, ey - e * 2.2, sx * ex + sx * e * 1.1, ey - e * 1.6]); }
+  else if (tier >= 4 && mood === 'normal') brow(-e * 0.4, 0);
+  // 口
+  if (mood === 'joy') { ctx.beginPath(); ctx.moveTo(-mw * 1.3, my - e * 0.3); ctx.quadraticCurveTo(0, my + mw * 1.8, mw * 1.3, my - e * 0.3); ctx.closePath(); ctx.fill(); }
+  else if (mood === 'shock') { ctx.beginPath(); ctx.ellipse(0, my + e * 0.3, mw * 0.7, mw * 0.95, 0, 0, 7); ctx.fill(); }
+  else if (mood === 'look' || mood === 'fall') { ctx.beginPath(); ctx.ellipse(0, my, mw * 0.4, mw * 0.5, 0, 0, 7); ctx.fill(); }
+  else if (mood === 'aim') line([-mw * 0.7, my, mw * 0.7, my]);
+  else if (mood === 'worry' || mood === 'dizzy') { ctx.beginPath(); ctx.moveTo(-mw, my + 2); for (let i = 1; i <= 4; i++) ctx.lineTo(-mw + i * mw / 2, my + (i % 2 ? -2 : 2)); ctx.stroke(); }
+  else if (tier === 0) { /* いちばん小さい段は口なし */ }
+  else if (tier >= 5) { ctx.beginPath(); ctx.moveTo(-mw, my - e * 0.2); ctx.quadraticCurveTo(0, my + mw * 1.2, mw, my - e * 0.2); ctx.closePath(); ctx.fill(); if (tier === 6) { ctx.fillStyle = '#ffffff'; ctx.fillRect(-mw * 0.5, my - e * 0.1, mw, mw * 0.25); ctx.fillStyle = INK; } }
+  else { ctx.beginPath(); ctx.arc(0, my - mw * 0.6, mw, Math.PI * 0.2, Math.PI * 0.8); ctx.stroke(); }
+  // 汗（あふれそうなとき）
+  if (mood === 'worry') { ctx.fillStyle = '#8fd0ff'; ctx.beginPath(); ctx.moveTo(r * 0.62, -r * 0.45); ctx.quadraticCurveTo(r * 0.8, -r * 0.1, r * 0.62, -r * 0.05); ctx.quadraticCurveTo(r * 0.44, -r * 0.1, r * 0.62, -r * 0.45); ctx.fill(); ctx.lineWidth = lw * 0.6; ctx.stroke(); }
+}
+// 段の並び（上の真ん中）。小さい順に並べ、最後が雪だるま
+function drawLadder() {
+  const y = 26, x0 = 318, step = 34;
+  for (let t = 0; t < 7; t++) drawBall(x0 + t * step, y, t, {k: 11 / CFG.RADII[t], mood: 'normal'});
+  ctx.save(); ctx.translate(x0 + 7 * step + 4, y); ctx.scale(0.32, 0.32);
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(0, 20, 34, 0, 7); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.arc(0, -26, 24, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(-8, -30, 3.5, 0, 7); ctx.arc(8, -30, 3.5, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ff8a3c'; ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(16, -21); ctx.lineTo(0, -19); ctx.fill();
+  ctx.restore();
+}
+function draw() {
+  VT++;
+  ctx.save();
+  const sky = ctx.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#1b2a44'); sky.addColorStop(1, '#3b5578');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  if (S.dim > 0) { ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, W, H); }
+  // 背景の雪（見た目だけ。降る量で、どのくらい吹雪いているかが分かる）
+  ctx.fillStyle = 'rgba(255,255,255,.55)';
+  for (const f of S.flakes) { ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 7); ctx.fill(); }
+  if (S.zoom) { const k = S.zoom.f / CFG.ZOOM_FRAMES, z = 1 + (CFG.ZOOM - 1) * k * k; ctx.translate(S.zoom.x, S.zoom.y); ctx.scale(z, z); ctx.translate(-S.zoom.x, -S.zoom.y); }
+  if (S.shake > 0) { ctx.translate(fx(-S.shake, S.shake), fx(-S.shake * 0.5, S.shake * 0.5)); }
+  // 地面
+  ctx.fillStyle = '#e9f0f8';
+  ctx.beginPath(); ctx.moveTo(FIELD.x0, FIELD.y0); ctx.lineTo(FIELD.x1, FIELD.y1); ctx.lineTo(FIELD.x1 + 30, H); ctx.lineTo(FIELD.x0 - 14, H); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#c9d6e6'; ctx.fillRect(FIELD.x0 - 13, FIELD.y0 + 10 - CFG.LIP_H, 14, CFG.LIP_H);
+  ctx.fillStyle = '#5d6f86'; ctx.fillRect(FIELD.x1, 40, 30, H);
+  ctx.fillStyle = '#e9f0f8'; ctx.fillRect(0, 420, 200, H);
+  ctx.fillStyle = '#16202e'; ctx.fillRect(200, FIELD.y0 + 20, FIELD.x0 - 214, H);
+  // 線
+  const danger = S.overCount > 0;
+  ctx.strokeStyle = danger ? `rgba(255,70,60,${0.5 + 0.5 * Math.sin(S.frame / 3)})` : 'rgba(255,90,80,.55)';
+  ctx.setLineDash([10, 8]); ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(FIELD.x0, CFG.LINE_Y); ctx.lineTo(FIELD.x1, CFG.LINE_Y); ctx.stroke(); ctx.setLineDash([]);
+  // 降ってくる場所の印（上の端に、落ちてくる所を示す）
+  for (const w of S.warns) {
+    const r = CFG.RADII[w.tier], k = 1 - w.f / CFG.SNOW_WARN;
+    ctx.globalAlpha = 0.4 + 0.6 * k; ctx.fillStyle = TIER_COL[w.tier]; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(w.x - r * 0.7, 6); ctx.lineTo(w.x + r * 0.7, 6); ctx.lineTo(w.x, 6 + r * 0.9); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.globalAlpha = 0.15 + 0.2 * k; ctx.fillRect(w.x - 1, 6 + r, 2, FIELD.y0 - 6 - r);
+  }
+  ctx.globalAlpha = 1;
+  // 投げる人
+  drawThrower();
+  // 雪玉
+  const bodies = Composite.allBodies(S.world).filter(b => b.label === 'snow'), flying = bodies.find(b => b.airborne);
+  for (const b of bodies) drawSnow(b, flying);
+  // 直撃の輪（白と黒を混ぜて、明るい所でも見えるように）
+  for (const r of S.rings) { const k = r.age / 18; ctx.globalAlpha = 1 - k; ctx.lineWidth = 6 * (1 - k) + 1; ctx.strokeStyle = '#ffffff'; ctx.beginPath(); ctx.arc(r.x, r.y, r.r + k * 70, 0, 7); ctx.stroke(); ctx.strokeStyle = '#1b2a3c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(r.x, r.y, r.r + k * 70 + 4, 0, 7); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  // 粒
+  ctx.fillStyle = '#ffffff';
+  for (const p of S.parts) { ctx.globalAlpha = 1 - p.age / p.life; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  // 雪だるま
+  if (S.snowmanAt && S.snowmanAt.age < 70) {
+    const {x, y, age} = S.snowmanAt, k = Math.min(1, age / 10), a = 1 - Math.max(0, (age - 45) / 25);
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y - age * 0.8); ctx.scale(k, k);
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1b2a3c'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 20, 34, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -26, 24, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#1b2a3c'; ctx.beginPath(); ctx.arc(-8, -30, 3, 0, 7); ctx.arc(8, -30, 3, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ff8a3c'; ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(16, -21); ctx.lineTo(0, -19); ctx.fill();
+    ctx.restore();
+  }
+  // 文字
+  for (const t of S.texts) {
+    if (t.age < 0) continue; // 出す前に待たせている文字（年齢が負）は描かない。描くと倍率が負になり、裏返って見えていた
+    const a = 1 - Math.max(0, (t.age - 30) / 20), k = Math.min(1, t.age / 5);
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(t.x, t.y - t.age * 0.6); ctx.scale(0.6 + 0.4 * k, 0.6 + 0.4 * k);
+    ctx.font = `800 ${t.size}px system-ui`; ctx.textAlign = 'center'; ctx.lineWidth = 6; ctx.strokeStyle = '#0d1520';
+    ctx.strokeText(t.t, 0, 0); ctx.fillStyle = t.col; ctx.fillText(t.t, 0, 0); ctx.restore();
+  }
+  ctx.restore();
+  // 上の表示
+  ctx.fillStyle = '#e8eef6'; ctx.font = '700 22px system-ui'; ctx.textAlign = 'left'; ctx.fillText(`点 ${S.score}`, 20, 34);
+  const label = S.replay ? '再生中' : S.mode === 'daily' ? '今日の挑戦' : '練習';
+  ctx.font = '15px system-ui'; ctx.fillStyle = '#b8c6d8'; ctx.fillText(`${label}　最高 ${modeBest()}`, 20, 58);
+  ctx.fillText(`こぼれ ${'●'.repeat(S.misses)}${'○'.repeat(Math.max(0, CFG.MISSES_MAX - S.misses))}`, 20, 80);
+  ctx.fillText(CFG.GOAL_SNOWMEN > 0 ? `雪だるま ${S.snowmen} / ${CFG.GOAL_SNOWMEN}` : `雪だるま ${S.snowmen}`, 20, 102);
+  const sec = S.frame / 60, phase = sec < CFG.SNOW_START ? '' : sec < CFG.SNOW_HEAVY ? '　雪' : '　吹雪';
+  ctx.fillStyle = sec >= CFG.SNOW_HEAVY ? '#ff9d5c' : '#b8c6d8'; ctx.fillText(`${mmss(sec)}${phase}`, 20, 124);
+  ctx.textAlign = 'right'; ctx.fillText('その次', 820, 34);
+  drawBall(850, 30, S.next[1], {k: (7 + S.next[1] * 3) / CFG.RADII[S.next[1]], mood: 'normal'});
+  drawLadder();
+  if (S.over) {
+    ctx.fillStyle = 'rgba(5,10,18,.6)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.fillStyle = S.clear ? '#ffe08a' : '#fff'; ctx.font = '800 56px system-ui';
+    ctx.fillText(S.clear ? `クリア！ ${Math.round(S.frame / 60)}秒` : `${S.score} 点`, W / 2, 220);
+    // 自己最高との差
+    if (S.replay) {
+      ctx.font = '800 30px system-ui'; ctx.fillStyle = '#e8eef6'; ctx.fillText('今日の自分の最高を再生した', W / 2, 268);
+    } else if (S.isBest) {
+      ctx.font = '800 30px system-ui'; ctx.fillStyle = '#ffe08a';
+      ctx.fillText(S.prevBest > 0 ? `${S.mode === 'daily' ? '今日の' : ''}最高記録！　前より +${S.score - S.prevBest} 点` : `${S.mode === 'daily' ? '今日の' : ''}最高記録！`, W / 2, 268);
+    } else {
+      const top = modeBest(), gap = top - S.score;
+      ctx.font = '800 30px system-ui'; ctx.fillStyle = gap <= top * 0.15 ? '#ff9d5c' : '#e8eef6';
+      ctx.fillText(`${S.mode === 'daily' ? '今日の' : ''}最高まで あと ${gap} 点`, W / 2, 268);
+    }
+    ctx.font = '600 18px system-ui'; ctx.fillStyle = '#c9d6e6';
+    ctx.fillText(`${mmss(S.frame / 60)}　最大 ${S.maxChain} 連鎖　直撃 ${S.directs}　雪だるま ${S.snowmen}　こぼれ ${S.misses}`, W / 2, 306);
+    if (S.overT >= CFG.RETRY_GUARD) { ctx.font = '700 20px system-ui'; ctx.fillStyle = `rgba(232,238,246,${0.6 + 0.4 * Math.sin(S.overT / 8)})`; ctx.fillText('押すと、すぐもう一度', W / 2, 360); }
+  }
+}
+function mmss(sec) { const s = Math.floor(sec); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function drawThrower() {
+  const k = S.charging ? S.charge / CFG.CHARGE_FRAMES : 0, th = S.throwAnim / 12;
+  const x = 80, y = 420;
+  ctx.strokeStyle = '#1b2a3c'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 10, y - 2); ctx.moveTo(x, y - 34); ctx.lineTo(x - 12, y); ctx.moveTo(x, y - 34); ctx.lineTo(x + 12, y); ctx.stroke();
+  const lean = -k * 0.35 + th * 0.3;
+  ctx.save(); ctx.translate(x, y - 34); ctx.rotate(lean);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -34); ctx.stroke();
+  ctx.fillStyle = '#e8eef6'; ctx.beginPath(); ctx.arc(0, -46, 11, 0, 7); ctx.fill(); ctx.stroke();
+  const armA = -1.9 - k * 0.9 + th * 2.2;
+  ctx.beginPath(); ctx.moveTo(0, -28); ctx.lineTo(Math.cos(armA) * 30, -28 + Math.sin(armA) * 30); ctx.stroke();
+  if (S.cooldown === 0 || S.charging) { const r = CFG.RADII[S.next[0]]; drawBall(Math.cos(armA) * (30 + r), -28 + Math.sin(armA) * (30 + r), S.next[0], {mood: k >= 1 ? 'aim' : 'normal', lx: 1, ly: -0.3, ang: -lean}); ctx.strokeStyle = INK; ctx.lineWidth = 5; }
+  ctx.restore();
+  // ためのゲージ（数字は出さない）
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(40, 440, 90, 10);
+  ctx.fillStyle = k >= 1 ? '#ffe08a' : '#ffffff'; ctx.fillRect(40, 440, 90 * k, 10);
+}
+
+// ===== 回す =====
+let acc = 0, last = performance.now();
+function loop(t) {
+  acc += Math.min(100, t - last); last = t;
+  while (acc >= 1000 / 60) {
+    acc -= 1000 / 60;
+    for (const p of S.parts) { p.age++; p.x += p.vx; p.y += p.vy; p.vy += 0.15; }
+    S.parts = S.parts.filter(p => p.age < p.life);
+    for (const r of S.rings) r.age++;
+    S.rings = S.rings.filter(r => r.age < 18);
+    for (const x of S.texts) x.age++;
+    S.texts = S.texts.filter(x => x.age < 50);
+    if (S.snowmanAt) S.snowmanAt.age++;
+    if (S.shake > 0) S.shake = Math.max(0, S.shake - 0.6);
+    if (S.dim > 0) S.dim--;
+    // 背景の雪：降る雪玉の間隔が短いほど増やす（見た目だけ）
+    const ev = skyEvery(S.frame / 60), rate = ev > 0 ? Math.min(1.5, 0.6 / ev) : 0.05;
+    if (Math.random() < rate) S.flakes.push({x: fx(-40, W), y: -5, vx: fx(0.3, 1.2) + (ev > 0 && ev <= CFG.SNOW_EVERY_HEAVY ? 2 : 0), vy: fx(0.8, 2), r: fx(1, 2.5)});
+    for (const f of S.flakes) { f.x += f.vx; f.y += f.vy; }
+    S.flakes = S.flakes.filter(f => f.y < H + 5 && f.x < W + 5);
+    if (S.over) { S.overT++; continue; }
+    if (S.stop > 0) { S.stop--; continue; } // 合体した瞬間に止める
+    if (S.replay) while (S.ri < S.replay.length && S.replay[S.ri][0] === S.frame) { S.charging = true; S.charge = S.replay[S.ri][1]; release(); S.ri++; }
+    step();
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+newGame();
+refreshPanel();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
